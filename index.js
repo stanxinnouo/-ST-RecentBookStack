@@ -127,6 +127,14 @@
   display: block;
 }
 
+#${ROOT_ID} .dj-avatar-fallback {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--dj-accent);
+  opacity: 0.85;
+  user-select: none;
+}
+
 #${ROOT_ID} .dj-info {
   flex: 1;
   min-width: 0;
@@ -331,20 +339,10 @@
     return real || candidates[0] || "";
   }
 
-  function getAvatarBasePath() {
+  function getAvatarUrlsFromContext(rawName) {
     try {
-      const anyImg = document.querySelector("#avatar_div img, .avatar img, #avatar_holder img, .mesAvatarWrapper img");
-      const src = anyImg?.getAttribute("src") || anyImg?.src || "";
-      const m = src.match(/^(.*\/(?:User%20Avatars|User Avatars|characters|avatars)\/)/i);
-      if (m) return m[1];
-    } catch (e) {}
-    return new URL("/User%20Avatars/", document.baseURI).href;
-  }
-
-  function extractAvatarFromContext(rawName) {
-    try {
-      const ctx = window.SillyTavern?.getContext?.();
-      if (!ctx) return "";
+      const ctx = (window.SillyTavern && window.SillyTavern.getContext && window.SillyTavern.getContext()) || null;
+      if (!ctx) return [];
 
       const cleanName = (rawName || "")
         .split(/\s+-\s+/)[0]
@@ -352,55 +350,84 @@
         .replace(/\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}.*$/, "")
         .trim();
 
-      if (!cleanName) return "";
+      if (!cleanName) return [];
 
+      const urls = [];
       const chars = ctx.characters || [];
+
       let hit = chars.find(c => c && c.name === cleanName);
       if (!hit) hit = chars.find(c => c && cleanName.startsWith(c.name));
       if (!hit) hit = chars.find(c => c && (c.name || "").includes(cleanName));
 
-      const base = getAvatarBasePath();
       if (hit && hit.avatar) {
-        return `${base}${encodeURIComponent(hit.avatar)}`;
+        const file = encodeURIComponent(hit.avatar);
+        urls.push(new URL(`thumbnail?type=avatar&file=${file}`, document.baseURI).href);
+        urls.push(new URL(`characters/${file}`, document.baseURI).href);
       }
 
       const groups = ctx.groups || [];
       const g = groups.find(x => x && x.name === cleanName);
       if (g && g.avatar) {
-        return `${base}${encodeURIComponent(g.avatar)}`;
+        const file = encodeURIComponent(g.avatar);
+        urls.push(new URL(`thumbnail?type=avatar&file=${file}`, document.baseURI).href);
+        urls.push(new URL(`User%20Avatars/${file}`, document.baseURI).href);
+        urls.push(new URL(`User Avatars/${file}`, document.baseURI).href);
       }
-    } catch (e) {}
-    return "";
+
+      return urls;
+    } catch (e) {
+      return [];
+    }
   }
 
-  function extractBestAvatar(el, rawName) {
+  function extractBestAvatarUrls(el, rawName) {
+    const urls = [];
     const domAv = extractAvatarFromDom(el);
-    if (domAv && !domAv.startsWith("data:")) return domAv;
-
-    const ctxAv = extractAvatarFromContext(rawName);
-    if (ctxAv) return ctxAv;
-
-    return domAv || "";
+    if (domAv && !domAv.startsWith("data:image/svg+xml")) {
+      urls.push(domAv);
+    }
+    const ctxUrls = getAvatarUrlsFromContext(rawName);
+    for (const u of ctxUrls) {
+      if (u && !urls.includes(u)) urls.push(u);
+    }
+    if (domAv && !urls.includes(domAv)) urls.push(domAv);
+    return urls;
   }
 
-  function setCardAvatar(frame, avatarUrl, altName) {
-    if (!frame || !avatarUrl) return;
-    if (frame.querySelector("img.dj-avatar-img")) return;
+  function setCardAvatar(frame, candidateUrls, altName) {
+    if (!frame) return;
+    const urls = (Array.isArray(candidateUrls) ? candidateUrls : [candidateUrls]).filter(Boolean);
+    if (!urls.length) return;
+
+    const existing = frame.querySelector("img.dj-avatar-img");
+    if (existing && existing.complete && existing.naturalWidth > 0) return;
+    if (existing) existing.remove();
+
+    const fb = frame.querySelector(".dj-avatar-fallback");
+    if (fb) fb.remove();
+
     const img = document.createElement("img");
     img.className = "dj-avatar-img";
-    img.src = avatarUrl;
     img.alt = altName || "";
     img.loading = "eager";
+
+    let idx = 0;
     img.onerror = () => {
-      // 如果 User%20Avatars 路径失败，换一个常见路径再试
-      if (img.src.includes("User%20Avatars")) {
-        img.src = img.src.replace("User%20Avatars", "User Avatars");
-      } else if (img.src.includes("User Avatars") || img.src.includes("User%20Avatars")) {
-        img.src = img.src.replace(/User(%20)?Avatars/, "characters");
+      idx++;
+      if (idx < urls.length) {
+        img.src = urls[idx];
       } else {
-        img.style.display = "none";
+        img.remove();
+        if (!frame.querySelector(".dj-avatar-fallback")) {
+          const fallback = document.createElement("span");
+          fallback.className = "dj-avatar-fallback";
+          fallback.textContent = (altName || "喵").trim().slice(0, 1);
+          frame.appendChild(fallback);
+        }
       }
     };
+
+    img.src = urls[0];
     frame.appendChild(img);
   }
 
@@ -420,7 +447,7 @@
       name = textContent.replace(date, "").slice(0, 24).trim();
     }
 
-    const avatar = extractBestAvatar(el, name);
+    const avatarUrls = extractBestAvatarUrls(el, name);
 
     let desc = "";
     const descNode = el.querySelector(
@@ -448,7 +475,7 @@
       el.querySelectorAll("button, .menu_button, [role='button']")
     ).filter(btn => btn.innerHTML.trim() !== "");
 
-    return { el, avatar, name, date, desc, tags, rawButtons };
+    return { el, avatarUrls, name, date, desc, tags, rawButtons };
   }
 
   function buildCard(item, onOpen, onForwardAction) {
@@ -462,7 +489,7 @@
 
     const frame = document.createElement("div");
     frame.className = "dj-photo-frame";
-    setCardAvatar(frame, item.avatar, item.name);
+    setCardAvatar(frame, item.avatarUrls, item.name);
     card.appendChild(frame);
 
     const info = document.createElement("div");
@@ -572,9 +599,13 @@
         if (!card) return;
         const frame = card.querySelector(".dj-photo-frame");
         const name = card.querySelector(".dj-name")?.textContent || "";
-        if (frame && !frame.querySelector("img.dj-avatar-img")) {
-          const av = extractBestAvatar(el, name);
-          if (av) setCardAvatar(frame, av, name);
+        if (frame) {
+          const existingImg = frame.querySelector("img.dj-avatar-img");
+          const ok = existingImg && existingImg.complete && existingImg.naturalWidth > 0;
+          if (!ok) {
+            const urls = extractBestAvatarUrls(el, name);
+            if (urls.length) setCardAvatar(frame, urls, name);
+          }
         }
       });
       return;
