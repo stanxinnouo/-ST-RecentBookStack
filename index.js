@@ -285,19 +285,52 @@
     document.head.appendChild(style);
   }
 
+  function isValidImageUrl(u) {
+    if (!u) return false;
+    const s = u.trim();
+    if (!s || s === "#" || s.startsWith("javascript:")) return false;
+    try {
+      const abs = new URL(s, document.baseURI).href;
+      const base = document.baseURI.split(/[?#]/)[0];
+      if (abs === base || abs === base + "/" || abs === window.location.href) return false;
+    } catch (e) {}
+    return true;
+  }
+
   function extractAvatar(el) {
-    const img = el.querySelector("img");
-    if (img) {
-      const src = img.getAttribute("src") || img.src;
-      if (src) return src;
+    const candidates = [];
+
+    // 1) 先收集 .avatar 或带背景图的节点
+    const bgNodes = [
+      el.querySelector(".avatar"),
+      ...Array.from(el.querySelectorAll("[style*='background-image'], [style*='background']"))
+    ].filter(Boolean);
+
+    for (const node of bgNodes) {
+      const bg = node.style?.backgroundImage || getComputedStyle(node).backgroundImage;
+      if (bg && bg !== "none") {
+        const matches = [...bg.matchAll(/url\((["']?)(.*?)\1\)/g)];
+        for (const m of matches) {
+          const u = (m[2] || "").trim();
+          if (isValidImageUrl(u)) candidates.push(u);
+        }
+      }
     }
-    const bgNode = el.querySelector(".avatar, [style*='background-image']");
-    if (bgNode) {
-      const bg = bgNode.style.backgroundImage || getComputedStyle(bgNode).backgroundImage;
-      const match = bg && bg.match(/url\(["']?(.*?)["']?\)/);
-      if (match && match[1]) return match[1];
+
+    // 2) 再收集所有 img（支持 data-src / currentSrc，过滤空 src）
+    const imgs = Array.from(el.querySelectorAll("img"));
+    for (const img of imgs) {
+      const dataSrc = (img.getAttribute("data-src") || "").trim();
+      const attrSrc = (img.getAttribute("src") || "").trim();
+      const currentSrc = (img.currentSrc || "").trim();
+      for (const u of [dataSrc, attrSrc, currentSrc]) {
+        if (isValidImageUrl(u)) candidates.push(u);
+      }
     }
-    return "";
+
+    // 优先非 svg 占位图
+    const real = candidates.find(u => !u.startsWith("data:image/svg+xml"));
+    return real || candidates[0] || "";
   }
 
   function extractItemData(el) {
@@ -362,6 +395,7 @@
       img.className = "dj-avatar-img";
       img.src = item.avatar;
       img.alt = item.name;
+      img.onerror = () => { img.style.display = "none"; };
       frame.appendChild(img);
     }
     card.appendChild(frame);
