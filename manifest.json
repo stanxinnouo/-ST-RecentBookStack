@@ -1,0 +1,9 @@
+{
+  "display_name": "Recent Chats Book Stack",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "author": "stanxinnouo",
+  "version": "1.0.0"
+}
