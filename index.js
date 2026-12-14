@@ -4,8 +4,17 @@
   const HIDDEN_CLASS = "dj-original-hidden";
 
   const CSS = `
+/* 关键：不 display:none，固定在视口透明层里，让酒馆继续懒加载后面所有头像 */
 .recentChat.${HIDDEN_CLASS} {
-  display: none !important;
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+  opacity: 0 !important;
+  visibility: visible !important;
+  pointer-events: none !important;
+  z-index: -9999 !important;
+  margin: 0 !important;
 }
 
 #${ROOT_ID} {
@@ -297,6 +306,7 @@
     if (!u) return false;
     const s = u.trim();
     if (!s || s === "#" || s.startsWith("javascript:")) return false;
+    if (/ai4\.png|default.*avatar|placeholder|question/i.test(s)) return false;
     try {
       const abs = new URL(s, document.baseURI).href;
       const base = document.baseURI.split(/[?#]/)[0];
@@ -336,7 +346,15 @@
     }
 
     const real = candidates.find(u => !u.startsWith("data:image/svg+xml"));
-    return real || candidates[0] || "";
+    return real || "";
+  }
+
+  function cleanChatName(rawName) {
+    return (rawName || "")
+      .replace(/\s*-\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}.*$/, "")
+      .split(/\s+-\s+/)[0]
+      .replace(/\s*@.*$/, "")
+      .trim();
   }
 
   function getAvatarUrlsFromContext(rawName) {
@@ -344,37 +362,42 @@
       const ctx = (window.SillyTavern && window.SillyTavern.getContext && window.SillyTavern.getContext()) || null;
       if (!ctx) return [];
 
-      const cleanName = (rawName || "")
-        .split(/\s+-\s+/)[0]
-        .split(" - ")[0]
-        .replace(/\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}.*$/, "")
-        .trim();
-
+      const cleanName = cleanChatName(rawName);
       if (!cleanName) return [];
 
       const urls = [];
-      const chars = ctx.characters || [];
+      const pushUrls = (file) => {
+        if (!file) return;
+        if (/^https?:\/\//i.test(file) || file.startsWith("/")) {
+          urls.push(file);
+          return;
+        }
+        const enc = encodeURIComponent(file);
+        urls.push(new URL(`thumbnail?type=avatar&file=${enc}`, document.baseURI).href);
+        urls.push(new URL(`characters/${enc}`, document.baseURI).href);
+        urls.push(new URL(`User%20Avatars/${enc}`, document.baseURI).href);
+        urls.push(new URL(`User Avatars/${enc}`, document.baseURI).href);
+      };
 
+      const chars = ctx.characters || [];
       let hit = chars.find(c => c && c.name === cleanName);
       if (!hit) hit = chars.find(c => c && cleanName.startsWith(c.name));
       if (!hit) hit = chars.find(c => c && (c.name || "").includes(cleanName));
+      if (!hit) hit = chars.find(c => c && cleanName.includes(c.name));
 
-      if (hit && hit.avatar) {
-        const file = encodeURIComponent(hit.avatar);
-        urls.push(new URL(`thumbnail?type=avatar&file=${file}`, document.baseURI).href);
-        urls.push(new URL(`characters/${file}`, document.baseURI).href);
+      if (hit) {
+        if (hit.avatar_url) pushUrls(hit.avatar_url);
+        if (hit.avatar) pushUrls(hit.avatar);
       }
 
       const groups = ctx.groups || [];
-      const g = groups.find(x => x && x.name === cleanName);
-      if (g && g.avatar) {
-        const file = encodeURIComponent(g.avatar);
-        urls.push(new URL(`thumbnail?type=avatar&file=${file}`, document.baseURI).href);
-        urls.push(new URL(`User%20Avatars/${file}`, document.baseURI).href);
-        urls.push(new URL(`User Avatars/${file}`, document.baseURI).href);
+      const g = groups.find(x => x && (x.name === cleanName || cleanName.includes(x.name)));
+      if (g) {
+        if (g.avatar_url) pushUrls(g.avatar_url);
+        if (g.avatar) pushUrls(g.avatar);
       }
 
-      return urls;
+      return [...new Set(urls)];
     } catch (e) {
       return [];
     }
@@ -383,26 +406,39 @@
   function extractBestAvatarUrls(el, rawName) {
     const urls = [];
     const domAv = extractAvatarFromDom(el);
-    if (domAv && !domAv.startsWith("data:image/svg+xml")) {
-      urls.push(domAv);
-    }
+    if (domAv) urls.push(domAv);
+
     const ctxUrls = getAvatarUrlsFromContext(rawName);
     for (const u of ctxUrls) {
       if (u && !urls.includes(u)) urls.push(u);
     }
-    if (domAv && !urls.includes(domAv)) urls.push(domAv);
     return urls;
+  }
+
+  function setFallbackLetter(frame, altName) {
+    if (frame.querySelector(".dj-avatar-fallback")) return;
+    const fallback = document.createElement("span");
+    fallback.className = "dj-avatar-fallback";
+    fallback.textContent = cleanChatName(altName || "喵").slice(0, 1) || "喵";
+    frame.appendChild(fallback);
   }
 
   function setCardAvatar(frame, candidateUrls, altName) {
     if (!frame) return;
     const urls = (Array.isArray(candidateUrls) ? candidateUrls : [candidateUrls]).filter(Boolean);
-    if (!urls.length) return;
 
-    const existing = frame.querySelector("img.dj-avatar-img");
-    if (existing && existing.complete && existing.naturalWidth > 0) return;
-    if (existing) existing.remove();
+    const existingImg = frame.querySelector("img.dj-avatar-img");
+    if (existingImg && existingImg.complete && existingImg.naturalWidth > 0) return;
 
+    if (frame.dataset.djLoading === "1") return;
+
+    if (!urls.length) {
+      setFallbackLetter(frame, altName);
+      return;
+    }
+
+    frame.dataset.djLoading = "1";
+    if (existingImg) existingImg.remove();
     const fb = frame.querySelector(".dj-avatar-fallback");
     if (fb) fb.remove();
 
@@ -412,18 +448,17 @@
     img.loading = "eager";
 
     let idx = 0;
+    img.onload = () => {
+      frame.dataset.djLoading = "0";
+    };
     img.onerror = () => {
       idx++;
       if (idx < urls.length) {
         img.src = urls[idx];
       } else {
+        frame.dataset.djLoading = "0";
         img.remove();
-        if (!frame.querySelector(".dj-avatar-fallback")) {
-          const fallback = document.createElement("span");
-          fallback.className = "dj-avatar-fallback";
-          fallback.textContent = (altName || "喵").trim().slice(0, 1);
-          frame.appendChild(fallback);
-        }
+        setFallbackLetter(frame, altName);
       }
     };
 
@@ -592,6 +627,7 @@
 
     const existingRoot = document.getElementById(ROOT_ID);
 
+    // 结构没变时，只静默补头像，不重置当前翻到哪一页
     if (existingRoot && existingRoot.dataset.structSig === structSig && panel.contains(existingRoot)) {
       const cardNodes = Array.from(existingRoot.querySelectorAll(".dj-card"));
       items.forEach((el, idx) => {
@@ -599,13 +635,18 @@
         if (!card) return;
         const frame = card.querySelector(".dj-photo-frame");
         const name = card.querySelector(".dj-name")?.textContent || "";
-        if (frame) {
-          const existingImg = frame.querySelector("img.dj-avatar-img");
-          const ok = existingImg && existingImg.complete && existingImg.naturalWidth > 0;
-          if (!ok) {
-            const urls = extractBestAvatarUrls(el, name);
-            if (urls.length) setCardAvatar(frame, urls, name);
-          }
+        if (!frame) return;
+
+        const img = frame.querySelector("img.dj-avatar-img");
+        const ok = img && img.complete && img.naturalWidth > 0;
+        const hasFallback = !!frame.querySelector(".dj-avatar-fallback");
+
+        if (!ok && !hasFallback && frame.dataset.djLoading !== "1") {
+          const urls = extractBestAvatarUrls(el, name);
+          if (urls.length) setCardAvatar(frame, urls, name);
+        } else if (ok && hasFallback) {
+          const fb = frame.querySelector(".dj-avatar-fallback");
+          if (fb) fb.remove();
         }
       });
       return;
@@ -697,20 +738,22 @@
     timer = setTimeout(() => {
       timer = null;
       enhanceRecentChats();
-    }, 120);
+    }, 150);
   }
 
   const observer = new MutationObserver((mutations) => {
     const root = document.getElementById(ROOT_ID);
-    if (root && mutations.every(m => root.contains(m.target))) return;
+    const onlyInsideRoot = root && mutations.every(m => root.contains(m.target));
+    if (onlyInsideRoot) return;
     scheduleEnhance();
   });
 
   function boot() {
     injectStyle();
     scheduleEnhance();
-    setTimeout(scheduleEnhance, 600);
-    setTimeout(scheduleEnhance, 1600);
+    setTimeout(scheduleEnhance, 500);
+    setTimeout(scheduleEnhance, 1200);
+    setTimeout(scheduleEnhance, 2500);
     if (document.body) {
       observer.observe(document.body, {
         childList: true,
