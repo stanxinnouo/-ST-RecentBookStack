@@ -300,14 +300,14 @@
   function extractAvatar(el) {
     const candidates = [];
 
-    // 1) 先收集 .avatar 或带背景图的节点
     const bgNodes = [
       el.querySelector(".avatar"),
+      el.querySelector("img.avatar"),
       ...Array.from(el.querySelectorAll("[style*='background-image'], [style*='background']"))
     ].filter(Boolean);
 
     for (const node of bgNodes) {
-      const bg = node.style?.backgroundImage || getComputedStyle(node).backgroundImage;
+      const bg = (node.style && node.style.backgroundImage) || getComputedStyle(node).backgroundImage;
       if (bg && bg !== "none") {
         const matches = [...bg.matchAll(/url\((["']?)(.*?)\1\)/g)];
         for (const m of matches) {
@@ -317,7 +317,6 @@
       }
     }
 
-    // 2) 再收集所有 img（支持 data-src / currentSrc，过滤空 src）
     const imgs = Array.from(el.querySelectorAll("img"));
     for (const img of imgs) {
       const dataSrc = (img.getAttribute("data-src") || "").trim();
@@ -328,9 +327,20 @@
       }
     }
 
-    // 优先非 svg 占位图
     const real = candidates.find(u => !u.startsWith("data:image/svg+xml"));
     return real || candidates[0] || "";
+  }
+
+  function setCardAvatar(frame, avatarUrl, altName) {
+    if (!frame || !avatarUrl) return;
+    if (frame.querySelector("img.dj-avatar-img")) return;
+    const img = document.createElement("img");
+    img.className = "dj-avatar-img";
+    img.src = avatarUrl;
+    img.alt = altName || "";
+    img.loading = "eager";
+    img.onerror = () => { img.style.display = "none"; };
+    frame.appendChild(img);
   }
 
   function extractItemData(el) {
@@ -390,14 +400,7 @@
 
     const frame = document.createElement("div");
     frame.className = "dj-photo-frame";
-    if (item.avatar) {
-      const img = document.createElement("img");
-      img.className = "dj-avatar-img";
-      img.src = item.avatar;
-      img.alt = item.name;
-      img.onerror = () => { img.style.display = "none"; };
-      frame.appendChild(img);
-    }
+    setCardAvatar(frame, item.avatar, item.name);
     card.appendChild(frame);
 
     const info = document.createElement("div");
@@ -482,7 +485,6 @@
   }
 
   let isEnhancing = false;
-  let lastSignature = "";
   let timer = null;
 
   function enhanceRecentChats() {
@@ -495,17 +497,34 @@
     const items = Array.from(panel.querySelectorAll(".recentChat"));
     if (!items.length) return;
 
-    const signature = items
-      .map(el => `${el.textContent || ""}__${extractAvatar(el)}`)
+    const structSig = items
+      .map(el => (el.textContent || "").replace(/\s+/g, " ").trim())
       .join("||");
 
     const existingRoot = document.getElementById(ROOT_ID);
-    if (signature === lastSignature && existingRoot && panel.contains(existingRoot)) return;
+
+    // 如果列表结构没变，只补齐后加载出来的头像，不重置当前翻页
+    if (existingRoot && existingRoot.dataset.structSig === structSig && panel.contains(existingRoot)) {
+      const cardNodes = Array.from(existingRoot.querySelectorAll(".dj-card"));
+      items.forEach((el, idx) => {
+        const card = cardNodes[idx];
+        if (!card) return;
+        const frame = card.querySelector(".dj-photo-frame");
+        if (frame && !frame.querySelector("img.dj-avatar-img")) {
+          const av = extractAvatar(el);
+          if (av) {
+            const name = card.querySelector(".dj-name")?.textContent || "";
+            setCardAvatar(frame, av, name);
+          }
+        }
+      });
+      return;
+    }
 
     isEnhancing = true;
-    lastSignature = signature;
 
     try {
+      const prevActiveIndex = existingRoot?._djCurrentIndex || 0;
       const dataList = items.map(extractItemData);
 
       if (existingRoot) existingRoot.remove();
@@ -513,14 +532,16 @@
 
       const root = document.createElement("div");
       root.id = ROOT_ID;
+      root.dataset.structSig = structSig;
 
       const stackWrap = document.createElement("div");
       stackWrap.className = "dj-stack-wrap";
       root.appendChild(stackWrap);
 
-      let currentIndex = 0;
-      let animating = false;
       const total = dataList.length;
+      let currentIndex = Math.min(prevActiveIndex, total - 1);
+      root._djCurrentIndex = currentIndex;
+      let animating = false;
 
       const cards = dataList.map((item, idx) => {
         const card = buildCard(
@@ -543,6 +564,7 @@
       else stackWrap.style.height = "176px";
 
       function updateStack() {
+        root._djCurrentIndex = currentIndex;
         cards.forEach((card, index) => {
           const offset = (index - currentIndex + total) % total;
           if (offset === 0) card.setAttribute("data-devil-state", "active");
@@ -551,6 +573,8 @@
           else card.setAttribute("data-devil-state", "hidden");
         });
       }
+
+      updateStack();
 
       root.addEventListener("click", e => {
         if (animating || total <= 1) return;
@@ -595,8 +619,15 @@
   function boot() {
     injectStyle();
     scheduleEnhance();
+    setTimeout(scheduleEnhance, 500);
+    setTimeout(scheduleEnhance, 1500);
     if (document.body) {
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["style", "src", "data-src"]
+      });
     }
   }
 
