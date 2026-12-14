@@ -297,7 +297,7 @@
     return true;
   }
 
-  function extractAvatar(el) {
+  function extractAvatarFromDom(el) {
     const candidates = [];
 
     const bgNodes = [
@@ -331,6 +331,58 @@
     return real || candidates[0] || "";
   }
 
+  function getAvatarBasePath() {
+    try {
+      const anyImg = document.querySelector("#avatar_div img, .avatar img, #avatar_holder img, .mesAvatarWrapper img");
+      const src = anyImg?.getAttribute("src") || anyImg?.src || "";
+      const m = src.match(/^(.*\/(?:User%20Avatars|User Avatars|characters|avatars)\/)/i);
+      if (m) return m[1];
+    } catch (e) {}
+    return new URL("/User%20Avatars/", document.baseURI).href;
+  }
+
+  function extractAvatarFromContext(rawName) {
+    try {
+      const ctx = window.SillyTavern?.getContext?.();
+      if (!ctx) return "";
+
+      const cleanName = (rawName || "")
+        .split(/\s+-\s+/)[0]
+        .split(" - ")[0]
+        .replace(/\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}.*$/, "")
+        .trim();
+
+      if (!cleanName) return "";
+
+      const chars = ctx.characters || [];
+      let hit = chars.find(c => c && c.name === cleanName);
+      if (!hit) hit = chars.find(c => c && cleanName.startsWith(c.name));
+      if (!hit) hit = chars.find(c => c && (c.name || "").includes(cleanName));
+
+      const base = getAvatarBasePath();
+      if (hit && hit.avatar) {
+        return `${base}${encodeURIComponent(hit.avatar)}`;
+      }
+
+      const groups = ctx.groups || [];
+      const g = groups.find(x => x && x.name === cleanName);
+      if (g && g.avatar) {
+        return `${base}${encodeURIComponent(g.avatar)}`;
+      }
+    } catch (e) {}
+    return "";
+  }
+
+  function extractBestAvatar(el, rawName) {
+    const domAv = extractAvatarFromDom(el);
+    if (domAv && !domAv.startsWith("data:")) return domAv;
+
+    const ctxAv = extractAvatarFromContext(rawName);
+    if (ctxAv) return ctxAv;
+
+    return domAv || "";
+  }
+
   function setCardAvatar(frame, avatarUrl, altName) {
     if (!frame || !avatarUrl) return;
     if (frame.querySelector("img.dj-avatar-img")) return;
@@ -339,12 +391,20 @@
     img.src = avatarUrl;
     img.alt = altName || "";
     img.loading = "eager";
-    img.onerror = () => { img.style.display = "none"; };
+    img.onerror = () => {
+      // 如果 User%20Avatars 路径失败，换一个常见路径再试
+      if (img.src.includes("User%20Avatars")) {
+        img.src = img.src.replace("User%20Avatars", "User Avatars");
+      } else if (img.src.includes("User Avatars") || img.src.includes("User%20Avatars")) {
+        img.src = img.src.replace(/User(%20)?Avatars/, "characters");
+      } else {
+        img.style.display = "none";
+      }
+    };
     frame.appendChild(img);
   }
 
   function extractItemData(el) {
-    const avatar = extractAvatar(el);
     const textContent = (el.textContent || "").replace(/\s+/g, " ").trim();
     const dateMatch = textContent.match(/\b\d{1,2}\/\d{1,2}\/\d{4}\b/);
     const date = dateMatch ? dateMatch[0] : "";
@@ -357,8 +417,10 @@
       name = (nameNode.getAttribute("title") || nameNode.textContent || "").trim();
     }
     if (!name) {
-      name = textContent.replace(date, "").slice(0, 20).trim();
+      name = textContent.replace(date, "").slice(0, 24).trim();
     }
+
+    const avatar = extractBestAvatar(el, name);
 
     let desc = "";
     const descNode = el.querySelector(
@@ -503,19 +565,16 @@
 
     const existingRoot = document.getElementById(ROOT_ID);
 
-    // 如果列表结构没变，只补齐后加载出来的头像，不重置当前翻页
     if (existingRoot && existingRoot.dataset.structSig === structSig && panel.contains(existingRoot)) {
       const cardNodes = Array.from(existingRoot.querySelectorAll(".dj-card"));
       items.forEach((el, idx) => {
         const card = cardNodes[idx];
         if (!card) return;
         const frame = card.querySelector(".dj-photo-frame");
+        const name = card.querySelector(".dj-name")?.textContent || "";
         if (frame && !frame.querySelector("img.dj-avatar-img")) {
-          const av = extractAvatar(el);
-          if (av) {
-            const name = card.querySelector(".dj-name")?.textContent || "";
-            setCardAvatar(frame, av, name);
-          }
+          const av = extractBestAvatar(el, name);
+          if (av) setCardAvatar(frame, av, name);
         }
       });
       return;
@@ -619,8 +678,8 @@
   function boot() {
     injectStyle();
     scheduleEnhance();
-    setTimeout(scheduleEnhance, 500);
-    setTimeout(scheduleEnhance, 1500);
+    setTimeout(scheduleEnhance, 600);
+    setTimeout(scheduleEnhance, 1600);
     if (document.body) {
       observer.observe(document.body, {
         childList: true,
